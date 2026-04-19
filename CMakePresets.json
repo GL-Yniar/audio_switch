@@ -1,0 +1,33 @@
+{
+    "version": 10,
+    "cmakeMinimumRequired": {
+        "major": 4,
+        "minor": 0,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "default",
+            "displayName": "Default Config",
+            "description": "Visual Studio 2026 (SDK 10.0.22621)",
+            "generator": "Visual Studio 18 2026",
+            "architecture": {
+                "value": "x64",
+                "strategy": "set"
+            },
+            "binaryDir": "${sourceDir}/build",
+            "cacheVariables": {
+                "CMAKE_SYSTEM_VERSION": "10.0.22621.0",
+                "CMAKE_CXX_FLAGS_INIT": "/utf-8 /EHsc /std:c++17 /O2"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "default",
+            "displayName": "Default Build",
+            "configurePreset": "default",
+            "configuration": "Release"
+        }
+    ]
+}
