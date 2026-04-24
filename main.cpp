@@ -122,7 +122,11 @@ static UINT       g_uTaskbarCreatedMsg = 0;
 static const int  HOTKEY_ID   = 1;
 static const int  HOTKEY_MOD  = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
 static const UINT HOTKEY_KEY  = VK_F2;
+// Microphone switch hotkey: Ctrl+Alt+F1
+static const int  MIC_HOTKEY_ID   = 2;
+static const UINT MIC_HOTKEY_KEY  = VK_F1;
 static std::wstring g_currentDeviceName;
+static std::wstring g_currentMicName;
 
 // ============================================================
 // COM smart pointer
@@ -265,6 +269,54 @@ static std::vector<AudioDevice> EnumeratePlaybackDevices()
 }
 
 // ============================================================
+// Audio device enumeration - Recording (Microphone)
+// ============================================================
+static std::vector<AudioDevice> EnumerateRecordingDevices()
+{
+    std::vector<AudioDevice> devices;
+    CoInitialize(nullptr);
+
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+                                  __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
+    if (FAILED(hr)) { CoUninitialize(); return devices; }
+
+    ComPtr<IMMDeviceCollection> collection;
+    hr = enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &collection);
+    if (FAILED(hr)) { CoUninitialize(); return devices; }
+
+    UINT count = 0;
+    collection->GetCount(&count);
+
+    for (UINT i = 0; i < count; i++) {
+        ComPtr<IMMDevice> device;
+        hr = collection->Item(i, &device);
+        if (FAILED(hr)) continue;
+
+        LPWSTR deviceId = nullptr;
+        device->GetId(&deviceId);
+
+        ComPtr<IPropertyStore> props;
+        device->OpenPropertyStore(STGM_READ, &props);
+
+        PROPVARIANT var;
+        PropVariantInit(&var);
+        std::wstring deviceName;
+
+        if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &var))) {
+            if (var.vt == VT_LPWSTR) deviceName = var.pwszVal;
+            PropVariantClear(&var);
+        }
+
+        if (deviceId) {
+            devices.push_back({ deviceId, deviceName.empty() ? L"(Unnamed Device)" : deviceName });
+            CoTaskMemFree(deviceId);
+        }
+    }
+
+    CoUninitialize();
+    return devices;
+}
 // Get current default device ID
 // ============================================================
 static std::wstring GetCurrentDefaultDeviceId()
@@ -290,6 +342,29 @@ static std::wstring GetCurrentDefaultDeviceId()
 }
 
 // ============================================================
+// Get current default recording (microphone) device ID
+// ============================================================
+static std::wstring GetCurrentDefaultMicId()
+{
+    std::wstring id;
+    CoInitialize(nullptr);
+
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+                                  __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
+    if (FAILED(hr)) { CoUninitialize(); return id; }
+
+    ComPtr<IMMDevice> device;
+    hr = enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &device);
+    if (FAILED(hr)) { CoUninitialize(); return id; }
+
+    LPWSTR devId = nullptr;
+    device->GetId(&devId);
+    if (devId) { id = devId; CoTaskMemFree(devId); }
+
+    CoUninitialize();
+    return id;
+}
 // Strategy 1: IPolicyConfig COM (correct GUIDs)
 // Try both Vista and Win7 variants — they work across all Windows versions
 // ============================================================
@@ -528,6 +603,37 @@ static void CycleToNextDevice()
 }
 
 // ============================================================
+// Cycle to next microphone
+// ============================================================
+static void CycleToNextMicrophone()
+{
+    auto devices = EnumerateRecordingDevices();
+    if (devices.empty()) {
+        ShowNotification(g_hWnd, L"AudioSwitch", L"No microphone devices found");
+        return;
+    }
+
+    auto currentId = GetCurrentDefaultMicId();
+
+    size_t currentIndex = (size_t)-1;
+    for (size_t i = 0; i < devices.size(); i++) {
+        if (devices[i].id == currentId) {
+            currentIndex = i;
+            break;
+        }
+    }
+
+    size_t nextIndex = (currentIndex + 1) % devices.size();
+    auto& nextDevice = devices[nextIndex];
+
+    if (SetDefaultAudioDevice(nextDevice.id)) {
+        g_currentMicName = nextDevice.name;
+        ShowNotification(g_hWnd, L"AudioSwitch", L"Mic: " + nextDevice.name);
+    } else {
+        ShowNotification(g_hWnd, L"AudioSwitch",
+            L"Failed to switch mic (see audioswitch.log for details)");
+    }
+}
 // Window procedure
 // ============================================================
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -535,6 +641,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg) {
     case WM_HOTKEY:
         if (wParam == HOTKEY_ID) CycleToNextDevice();
+        else if (wParam == MIC_HOTKEY_ID) CycleToNextMicrophone();
         break;
 
     case WM_APP + 1:
@@ -544,7 +651,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             SetForegroundWindow(hwnd);
 
             HMENU hMenu = CreatePopupMenu();
-            AppendMenuW(hMenu, MF_STRING, 101, L"Switch Device (Ctrl+Alt+F2)");
+            AppendMenuW(hMenu, MF_STRING, 101, L"Switch Speaker (Ctrl+Alt+F2)");
+            AppendMenuW(hMenu, MF_STRING, 104, L"Switch Mic (Ctrl+Alt+F1)");
             AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(hMenu, MF_STRING | (g_autoStart ? MF_CHECKED : 0), 103, L"&Auto-start");
             AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
@@ -560,6 +668,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
         case 101: CycleToNextDevice(); break;
+        case 104: CycleToNextMicrophone(); break;
         case 103: SetAutoStart(!g_autoStart); break; // Toggle auto-start
         case 102: PostMessage(hwnd, WM_CLOSE, 0, 0); break;
         }
@@ -624,6 +733,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
                     L"AudioSwitch", MB_ICONWARNING);
     }
 
+    if (!RegisterHotKey(g_hWnd, MIC_HOTKEY_ID, HOTKEY_MOD, MIC_HOTKEY_KEY)) {
+        MessageBoxW(g_hWnd,
+                    (L"Failed to register mic hotkey!\nHotkey: Ctrl+Alt+F1\n\n" + GetLastErrorMessage()).c_str(),
+                    L"AudioSwitch", MB_ICONWARNING);
+    }
+
     ZeroMemory(&g_nid, sizeof(g_nid));
     g_nid.cbSize           = sizeof(g_nid);
     g_nid.hWnd             = g_hWnd;
@@ -632,7 +747,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     g_nid.uCallbackMessage = WM_APP + 1;
     g_nid.hIcon            = LoadIcon(NULL, IDI_APPLICATION);
     StringCchCopyW(g_nid.szTip, ARRAYSIZE(g_nid.szTip),
-                   L"AudioSwitch - Ctrl+Alt+F2 to switch speaker");
+                   L"AudioSwitch - F2:Speaker  F1:Mic");
 
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
@@ -644,8 +759,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
             break;
         }
     }
+
+    // Initialize current mic name
+    auto micDevices = EnumerateRecordingDevices();
+    auto currentMicId = GetCurrentDefaultMicId();
+    for (auto& d : micDevices) {
+        if (d.id == currentMicId) {
+            g_currentMicName = d.name;
+            break;
+        }
+    }
+
     ShowNotification(g_hWnd, L"AudioSwitch Started",
-        L"Current: " + g_currentDeviceName + L"\nHotkey: Ctrl+Alt+F2");
+        L"Speaker: " + g_currentDeviceName + L"\nMic: " + g_currentMicName + L"\nF2:Speaker  F1:Mic");
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
@@ -654,6 +780,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int)
     }
 
     UnregisterHotKey(g_hWnd, HOTKEY_ID);
+    UnregisterHotKey(g_hWnd, MIC_HOTKEY_ID);
     CoUninitialize();
     return (int)msg.wParam;
 }
